@@ -1,0 +1,23 @@
+cd config
+@'
+agents:
+  research:
+    max_results: 5
+    search_timeout: 30
+  analysis:
+    max_insights: 7
+    use_llm: false  # Set to true if you have OpenAI API key
+  writer:
+    output_format: markdown
+    save_path: "outputs"
+
+workflow:
+  max_concurrent_tasks: 3
+  timeout_seconds: 300
+
+logging:
+  level: "INFO"
+  file: "research_agent.log"
+'@ | Out-File -FilePath "config.yaml" -Encoding utf8
+
+cd ..
