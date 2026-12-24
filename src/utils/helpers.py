@@ -1,148 +1,64 @@
-import json
-import yaml
 import os
-from typing import Dict, Any, List
-import logging
-from datetime import datetime
+import re
+from pathlib import Path
+from typing import Any, Dict, List
 
-logger = logging.getLogger(__name__)
+import yaml
 
-def load_config(config_path: str = "config/config.yaml") -> Dict[str, Any]:
-    """Load configuration from YAML file"""
-    default_config = {
-        "agents": {
-            "research": {
-                "max_results": 5,
-                "search_timeout": 30
-            },
-            "analysis": {
-                "max_insights": 5,
-                "use_llm": True
-            },
-            "writer": {
-                "output_format": "markdown",
-                "save_path": "outputs"
-            }
-        },
-        "workflow": {
-            "max_concurrent_tasks": 3,
-            "timeout_seconds": 300
-        }
-    }
-    
-    if os.path.exists(config_path):
-        try:
-            with open(config_path, 'r') as f:
-                user_config = yaml.safe_load(f)
-                # Merge with default config
-                return _deep_merge(default_config, user_config)
-        except Exception as e:
-            logger.warning(f"Error loading config {config_path}: {str(e)}. Using defaults.")
-    
-    return default_config
+ROOT = Path(__file__).resolve().parents[2]
+MIN_TOPIC, MAX_TOPIC = 3, 300
 
-def _deep_merge(base: Dict, update: Dict) -> Dict:
-    """Deep merge two dictionaries"""
-    result = base.copy()
-    
-    for key, value in update.items():
-        if key in result and isinstance(result[key], dict) and isinstance(value, dict):
-            result[key] = _deep_merge(result[key], value)
-        else:
-            result[key] = value
-    
-    return result
+# Words that say nothing about the subject of a text
+STOPWORDS = set("""a about above after again against all also although am among an and any are around as at be became because
+been before being below between both but by can could did do does doing down due during each either etc even ever every few
+first for from further had has have having he her here hers him his how however i if in include includes including into is
+it its itself just last less like made make makes many may me might more most much must my new no nor not now of off often
+on once one only or other our out over own per same see several she should since so some such than that the their them then
+there these they this those through to too two under until up upon use used uses using very via was we well were what when
+where whether which while who whom why will with within without would yet you your""".split())
 
-def save_results(results: Dict[str, Any], filename: str = None) -> str:
-    """Save results to JSON file"""
-    if filename is None:
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        filename = f"results_{timestamp}.json"
-    
-    output_dir = "outputs"
-    os.makedirs(output_dir, exist_ok=True)
-    
-    filepath = os.path.join(output_dir, filename)
-    
-    try:
-        with open(filepath, 'w', encoding='utf-8') as f:
-            json.dump(results, f, indent=2, default=str)
-        logger.info(f"Results saved to {filepath}")
-        return filepath
-    except Exception as e:
-        logger.error(f"Error saving results: {str(e)}")
-        return None
 
-def format_results_for_display(results: Dict[str, Any]) -> str:
-    """Format results for console display"""
-    output = []
-    
-    if "workflow_id" in results:
-        output.append(f"Workflow ID: {results['workflow_id']}")
-        output.append(f"Topic: {results.get('topic', 'N/A')}")
-        output.append(f"Status: {results.get('status', 'N/A')}")
-        output.append(f"Duration: {results.get('start_time', 'N/A')} to {results.get('end_time', 'N/A')}")
-        output.append("")
-    
-    if "results" in results:
-        for phase, phase_results in results["results"].items():
-            output.append(f"=== {phase.upper()} PHASE ===")
-            
-            if phase == "research":
-                output.append(f"Sources found: {phase_results.get('total_sources', 0)}")
-                output.append(f"Search queries: {', '.join(phase_results.get('queries', []))}")
-            
-            elif phase == "analysis":
-                insights = phase_results.get('insights', [])
-                output.append(f"Insights generated: {len(insights)}")
-                for i, insight in enumerate(insights[:3], 1):
-                    output.append(f"  {i}. {insight}")
-                if len(insights) > 3:
-                    output.append(f"  ... and {len(insights) - 3} more")
-            
-            elif phase == "writing":
-                documents = phase_results.get('documents_created', [])
-                output.append(f"Documents created: {len(documents)}")
-                for doc in documents:
-                    output.append(f"  - {doc.get('type', 'unknown')}: {doc.get('path', 'N/A')}")
-            
-            output.append("")
-    
-    return "\n".join(output)
+def load_config(path: Path = ROOT / "config" / "config.yaml") -> Dict[str, Any]:
+    with open(path, encoding="utf-8") as file:
+        return yaml.safe_load(file)
 
-def validate_topic(topic: str) -> bool:
-    """Validate if topic is appropriate for research"""
-    if not topic or not isinstance(topic, str):
-        return False
-    
-    topic = topic.strip()
-    
-    # Check minimum length
-    if len(topic) < 3:
-        return False
-    
-    # Check for inappropriate content (basic filter)
-    inappropriate_words = ["harmful", "illegal", "explicit", "dangerous"]
-    for word in inappropriate_words:
-        if word in topic.lower():
-            return False
-    
-    return True
 
-def cleanup_old_files(days_old: int = 7, directory: str = "outputs"):
-    """Clean up files older than specified days"""
-    try:
-        cutoff_time = datetime.now().timestamp() - (days_old * 24 * 60 * 60)
-        
-        for filename in os.listdir(directory):
-            filepath = os.path.join(directory, filename)
-            if os.path.isfile(filepath):
-                file_time = os.path.getmtime(filepath)
-                if file_time < cutoff_time:
-                    os.remove(filepath)
-                    logger.info(f"Removed old file: {filename}")
-        
-        return True
-    except Exception as e:
-        logger.error(f"Error cleaning up files: {str(e)}")
-        return False
+def env_value(name: str) -> str:
+    """The setting, or "" if it is missing or still the placeholder of an example file."""
+    value = os.getenv(name, "").strip()
+    return "" if re.search(r"your[_-]|change[_-]", value.lower()) else value
+
+
+def clean_topic(topic: str) -> str:
+    """One tidy line. Raises ValueError if it can't be researched."""
+    topic = re.sub(r"\s+", " ", topic or "").strip()
+    if len(topic) < MIN_TOPIC or not key_words(topic):
+        raise ValueError("Please enter a topic, for example: solar power in Pakistan.")
+    if len(topic) > MAX_TOPIC:
+        raise ValueError(f"Please shorten the topic to {MAX_TOPIC} characters.")
+    return topic
+
+
+def key_words(text: str) -> List[str]:
+    """The meaningful words of a text in lower case, in order and with repeats."""
+    return [word for word in re.findall(r"[^\W\d_][^\W_]+(?:-[^\W_]+)*", text.lower()) if word not in STOPWORDS]
+
+
+def stem(word: str) -> str:
+    """A rough stem, so that "accurate" and "accuracy" count as the same word."""
+    return word[:5]
+
+
+def overlap(text: str, other: str) -> float:
+    """The share of the first text's meaningful words that the other text has too (0 to 1)."""
+    words = {stem(word) for word in key_words(text)}
+    return len(words & {stem(word) for word in key_words(other)}) / len(words) if words else 0.0
+
+
+def numbers(text: str) -> set:
+    """The numbers in a text, written one way: "1,200.50" and "1200.5" are the same."""
+    found = set()
+    for number in re.findall(r"\d[\d,]*(?:\.\d+)?", text):
+        number = number.replace(",", "")
+        found.add((number.rstrip("0").rstrip(".") if "." in number else number).lstrip("0") or "0")
+    return found

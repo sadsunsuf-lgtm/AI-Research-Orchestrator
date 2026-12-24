@@ -1,23 +1,18 @@
-cd config
-@'
-agents:
-  research:
-    max_results: 5
-    search_timeout: 30
-  analysis:
-    max_insights: 7
-    use_llm: false  # Set to true if you have OpenAI API key
-  writer:
-    output_format: markdown
-    save_path: "outputs"
+# How many sources one search may return, for each depth
+research:
+  results_per_query:
+    Quick: 3
+    Standard: 5
+    Deep: 6
+  search_timeout: 10      # seconds
+  cache_hours: 6          # the same search is not repeated within this time
 
-workflow:
-  max_concurrent_tasks: 3
-  timeout_seconds: 300
+analysis:
+  max_insights: 6
 
-logging:
-  level: "INFO"
-  file: "research_agent.log"
-'@ | Out-File -FilePath "config.yaml" -Encoding utf8
+writer:
+  output_folder: outputs
 
-cd ..
+models:                   # the next one is used when the first is busy
+  groq: [openai/gpt-oss-120b, openai/gpt-oss-20b]
+  openai: [gpt-6-luna]

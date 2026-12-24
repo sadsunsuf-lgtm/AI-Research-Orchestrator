@@ -1,75 +1,81 @@
-version: '3.8'
+x-app: &app
+  build: .
+  image: ai-research-orchestrator
+  environment:
+    DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD:-password}@db:5432/ai_research
+    REDIS_URL: redis://redis:6379/0
+    SECRET_KEY: ${SECRET_KEY:-}
+    GROQ_API_KEY: ${GROQ_API_KEY:-}
+    OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+    RESEARCH_DAILY_LIMIT: ${RESEARCH_DAILY_LIMIT:-50}
+  volumes:
+    - outputs:/app/outputs
+  depends_on:
+    db:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+  restart: unless-stopped
 
 services:
-  ai-orchestrator:
-    build: .
+  web:
+    <<: *app
     container_name: ai-research-orchestrator
     ports:
-      - "8501:8501"  # Streamlit UI
-      - "8000:8000"  # FastAPI
-    volumes:
-      - ./outputs:/app/outputs
-      - ./chroma_db:/app/chroma_db
-      - ./logs:/app/logs
-      - ./data:/app/data
-    environment:
-      - DATABASE_URL=postgresql://postgres:password@db:5432/ai_research
-      - REDIS_URL=redis://redis:6379/0
-      - SECRET_KEY=${SECRET_KEY:-your-secret-key-here-change-in-production}
-    depends_on:
-      - db
-      - redis
-    restart: unless-stopped
-    networks:
-      - ai-network
+      - "8501:8501"
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8501/_stcore/health"]
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8501/_stcore/health')"]
       interval: 30s
       timeout: 10s
-      retries: 3
-      start_period: 40s
+      start_period: 30s
 
+  api:
+    <<: *app
+    container_name: ai-research-api
+    command: uvicorn api.main:app --host 0.0.0.0 --port 8000
+    ports:
+      - "8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8000/health')"]
+      interval: 30s
+      timeout: 10s
+      start_period: 30s
+
+  # The database and the cache can only be reached from this computer
   db:
     image: postgres:15-alpine
     container_name: ai-research-db
     environment:
-      - POSTGRES_USER=postgres
-      - POSTGRES_PASSWORD=password
-      - POSTGRES_DB=ai_research
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-password}
+      POSTGRES_DB: ai_research
     volumes:
       - postgres_data:/var/lib/postgresql/data
     ports:
-      - "5433:5432"  # Changed from 5432 to 5433 to avoid conflict with local PostgreSQL
-    networks:
-      - ai-network
+      - "127.0.0.1:5433:5432"
     restart: unless-stopped
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres"]
-      interval: 10s
+      test: ["CMD-SHELL", "pg_isready -U postgres -d ai_research"]
+      interval: 5s
       timeout: 5s
-      retries: 5
+      retries: 12
 
   redis:
     image: redis:7-alpine
     container_name: ai-research-redis
-    ports:
-      - "6379:6379"
+    command: redis-server --appendonly yes
     volumes:
       - redis_data:/data
-    networks:
-      - ai-network
+    ports:
+      - "127.0.0.1:6379:6379"
     restart: unless-stopped
-    command: redis-server --appendonly yes
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
-      interval: 10s
+      interval: 5s
       timeout: 5s
-      retries: 5
+      retries: 12
 
 volumes:
+  outputs:
   postgres_data:
   redis_data:
-
-networks:
-  ai-network:
-    driver: bridge

@@ -1,421 +1,171 @@
-from fastapi import FastAPI, Depends, HTTPException, status
-from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
-from typing import Optional
-from datetime import datetime
-
-# Create FastAPI app
-app = FastAPI(
-    title="AI Research Orchestrator API",
-    description="Multi-Agent AI Research System",
-    version="1.0.0"
-)
-
-# Add CORS middleware
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],  # In production, specify exact origins
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-
-# Health check endpoint
-@app.get("/")
-async def root():
-    return {
-        "message": "🚀 AI Research Orchestrator API",
-        "version": "1.0.0",
-        "status": "running",
-        "timestamp": datetime.now().isoformat()
-    }
-
-@app.get("/health")
-async def health_check():
-    return {
-        "status": "healthy",
-        "service": "AI Research Orchestrator",
-        "timestamp": datetime.now().isoformat()
-    }
-
-# Simple user model for testing
-class UserLogin(BaseModel):
-    email: str
-    password: str
-
-# Test authentication endpoint
-@app.post("/auth/login")
-async def login(user: UserLogin):
-    # Simple test authentication
-    if user.email == "admin@airesearch.com" and user.password == "admin123":
-        return {
-            "status": "success",
-            "message": "Login successful",
-            "user": {
-                "email": user.email,
-                "role": "admin"
-            }
-        }
-    else:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid credentials"
-        )
-
-# Research endpoints
-@app.get("/research")
-async def get_research_projects():
-    return {
-        "projects": [
-            {"id": 1, "title": "AI in Healthcare", "status": "completed"},
-            {"id": 2, "title": "Climate Change Analysis", "status": "in_progress"},
-            {"id": 3, "title": "Financial Market Prediction", "status": "pending"}
-        ]
-    }
-
-@app.post("/research/start")
-async def start_research(title: str, description: Optional[str] = None):
-    return {
-        "status": "success",
-        "message": f"Research '{title}' started",
-        "research_id": 123,
-        "estimated_time": "2 minutes"
-    }
-
-# Agent endpoints
-@app.get("/agents")
-async def get_agents():
-    return {
-        "agents": [
-            {"name": "Research Agent", "status": "active", "role": "Web research"},
-            {"name": "Analysis Agent", "status": "active", "role": "Data analysis"},
-            {"name": "Writer Agent", "status": "active", "role": "Report generation"},
-            {"name": "Validation Agent", "status": "idle", "role": "Quality check"},
-            {"name": "Visualization Agent", "status": "active", "role": "Data visualization"}
-        ]
-    }
-
-from fastapi import FastAPI, Depends, HTTPException, status
-from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
-from typing import Optional
-from datetime import datetime
+import json
 import logging
+import secrets
+from contextlib import asynccontextmanager
+from datetime import datetime
+from pathlib import Path
 
-# Configure logging
-logging.basicConfig(level=logging.INFO)
+from dotenv import load_dotenv
+
+load_dotenv()
+
+from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+
+from api.schemas import Credentials, ResearchRequest
+from api.utils import auth
+from database.database import get_database
+from src.orchestration.orchestrator import LimitReached, Orchestrator
+from src.utils.cache import cache
+from src.utils.helpers import clean_topic, env_value
+
 logger = logging.getLogger(__name__)
 
-# Create FastAPI app
-app = FastAPI(
-    title="AI Research Orchestrator API",
-    description="Multi-Agent AI Research System",
-    version="1.0.0",
-    docs_url="/docs",
-    redoc_url="/redoc"
-)
 
-# Startup event
-@app.on_event("startup")
-async def startup_event():
-    logger.info("🚀 AI Research Orchestrator API starting up...")
-    logger.info("📡 API Documentation: http://localhost:8000/docs")
+def allowed_origins() -> list:
+    value = env_value("ALLOWED_ORIGINS")
+    try:
+        return json.loads(value) if value else ["http://localhost:8501"]
+    except ValueError:
+        return [origin.strip() for origin in value.split(",")]
 
-# Add CORS middleware
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
 
-# Health check endpoint
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    get_database().close_open_runs()
+    yield
+
+
+app = FastAPI(title="AI Research Orchestrator API", version="2.0.0", lifespan=lifespan,
+              description="Five agents search, analyse, check, draw and write. Register, log in, and paste the "
+                          "`access_token` under **Authorize** to start research.")
+app.add_middleware(CORSMiddleware, allow_origins=allowed_origins(), allow_methods=["GET", "POST", "DELETE"],
+                   allow_headers=["Authorization", "Content-Type"])
+
+
+def current_account(token: HTTPAuthorizationCredentials = Depends(HTTPBearer(auto_error=False))) -> dict:
+    account_id = auth.read_token(token.credentials) if token else None
+    account = get_database().find_account(account_id=account_id) if account_id else None
+    if not account:
+        raise HTTPException(401, "Please log in.", {"WWW-Authenticate": "Bearer"})
+    return account
+
+
+def own_run(run_id: str, account: dict = Depends(current_account)) -> dict:
+    run = get_database().get_run(run_id, account["id"])
+    if not run:
+        raise HTTPException(404, "This research run does not exist.")
+    return run
+
+
 @app.get("/")
-async def root():
-    return {
-        "message": "🚀 AI Research Orchestrator API",
-        "version": "1.0.0",
-        "status": "running",
-        "timestamp": datetime.now().isoformat(),
-        "endpoints": {
-            "docs": "/docs",
-            "health": "/health",
-            "login": "/auth/login",
-            "research": "/research",
-            "agents": "/agents"
-        }
-    }
+def root():
+    return {"service": app.title, "version": app.version, "docs": "/docs"}
+
 
 @app.get("/health")
-async def health_check():
-    return {
-        "status": "healthy",
-        "service": "AI Research Orchestrator",
-        "timestamp": datetime.now().isoformat(),
-        "database": "connected",
-        "version": "1.0.0"
-    }
+def health():
+    database = get_database()
+    if not database.is_up():
+        raise HTTPException(503, "The database does not answer.")
+    return {"status": "healthy", "database": database.kind, "cache": cache.kind}
 
-# Simple user model for testing
-class UserLogin(BaseModel):
-    email: str
-    password: str
 
-# Test authentication endpoint
+@app.post("/auth/register", status_code=201)
+def register(credentials: Credentials):
+    try:
+        return auth.register(get_database(), credentials.email, credentials.password)
+    except auth.AuthError as error:
+        raise HTTPException(400, str(error)) from None
+
+
 @app.post("/auth/login")
-async def login(user: UserLogin):
-    logger.info(f"Login attempt for: {user.email}")
-    
-    # Simple test authentication
-    if user.email == "admin@airesearch.com" and user.password == "admin123":
-        return {
-            "status": "success",
-            "message": "Login successful",
-            "user": {
-                "email": user.email,
-                "role": "admin",
-                "access_token": "test_token_123"
-            }
-        }
-    else:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid credentials"
-        )
+def login(credentials: Credentials):
+    try:
+        account = auth.login(get_database(), credentials.email, credentials.password)
+    except auth.AuthError as error:
+        raise HTTPException(401, str(error)) from None
+    return {"access_token": auth.create_token(account["id"]), "token_type": "bearer"}
 
-# Research endpoints
-@app.get("/research")
-async def get_research_projects():
-    return {
-        "projects": [
-            {"id": 1, "title": "AI in Healthcare", "status": "completed", "created": "2024-01-15"},
-            {"id": 2, "title": "Climate Change Analysis", "status": "in_progress", "created": "2024-01-16"},
-            {"id": 3, "title": "Financial Market Prediction", "status": "pending", "created": "2024-01-17"}
-        ],
-        "count": 3,
-        "total_pages": 1
-    }
 
-@app.post("/research/start")
-async def start_research(title: str, description: Optional[str] = None):
-    logger.info(f"Starting research: {title}")
-    
-    return {
-        "status": "success",
-        "message": f"Research '{title}' started",
-        "research_id": 123,
-        "estimated_time": "2 minutes",
-        "agents_deployed": ["Research Agent", "Analysis Agent", "Writer Agent"],
-        "started_at": datetime.now().isoformat()
-    }
+@app.get("/auth/me")
+def me(account: dict = Depends(current_account)):
+    return {"id": account["id"], "email": account["email"]}
 
-# Agent endpoints
+
 @app.get("/agents")
-async def get_agents():
-    return {
-        "agents": [
-            {"id": 1, "name": "Research Agent", "status": "active", "role": "Web research", "load": 65},
-            {"id": 2, "name": "Analysis Agent", "status": "active", "role": "Data analysis", "load": 42},
-            {"id": 3, "name": "Writer Agent", "status": "active", "role": "Report generation", "load": 38},
-            {"id": 4, "name": "Validation Agent", "status": "idle", "role": "Quality check", "load": 5},
-            {"id": 5, "name": "Visualization Agent", "status": "active", "role": "Data visualization", "load": 28}
-        ],
-        "total_agents": 5,
-        "active_agents": 4,
-        "system_load": "medium"
-    }
+def agents():
+    orchestrator = Orchestrator()
+    model = orchestrator.language_model
+    return {"ai": model.provider if model else None,
+            "agents": [{"name": agent.name, "role": agent.role} for agent in orchestrator.agents]}
 
-@app.get("/agents/{agent_id}")
-async def get_agent(agent_id: int):
-    agents = {
-        1: {"id": 1, "name": "Research Agent", "status": "active", "role": "Web research"},
-        2: {"id": 2, "name": "Analysis Agent", "status": "active", "role": "Data analysis"},
-        3: {"id": 3, "name": "Writer Agent", "status": "active", "role": "Report generation"},
-        4: {"id": 4, "name": "Validation Agent", "status": "idle", "role": "Quality check"},
-        5: {"id": 5, "name": "Visualization Agent", "status": "active", "role": "Data visualization"}
-    }
-    
-    if agent_id in agents:
-        return agents[agent_id]
-    else:
-        raise HTTPException(status_code=404, detail="Agent not found")
 
-# System info endpoint
-@app.get("/system/info")
-async def system_info():
-    return {
-        "system": "AI Research Orchestrator",
-        "version": "1.0.0",
-        "environment": "development",
-        "database": "SQLite",
-        "agents_available": 5,
-        "status": "operational",
-        "uptime": "0 days 0 hours 5 minutes"
-    }
+@app.post("/research/start", status_code=202)
+def start_research(request: ResearchRequest, tasks: BackgroundTasks, account: dict = Depends(current_account)):
+    try:
+        topic = clean_topic(request.topic)
+        subtopics = [clean_topic(subtopic) for subtopic in request.subtopics if subtopic.strip()]
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from None
+    run_id = f"{datetime.now():%Y%m%d-%H%M%S}-{secrets.token_hex(4)}"
+    get_database().save_run(run_id, account["id"], topic, "running", "Waiting to start")
+    tasks.add_task(do_research, run_id, account["id"], topic, subtopics, request.depth, request.citation_style)
+    return {"id": run_id, "status": "running"}
 
-from fastapi import FastAPI, Depends, HTTPException, status
-from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
-from typing import Optional
-from datetime import datetime
-import logging
-import traceback
 
-# Configure logging
-logging.basicConfig(level=logging.INFO)
-logger = logging.getLogger(__name__)
+async def do_research(run_id: str, account_id: int, topic: str, subtopics: list, depth: str, style: str) -> None:
+    database = get_database()
 
-# Create FastAPI app
-app = FastAPI(
-    title="AI Research Orchestrator API",
-    description="Multi-Agent AI Research System",
-    version="1.0.0",
-    docs_url="/docs",
-    redoc_url="/redoc"
-)
+    def on_step(name: str, text: str) -> None:
+        database.save_run(run_id, account_id, topic, "running", f"{name} {text or 'is working'}")
 
-try:
-    # Add CORS middleware
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=["*"],
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
-    logger.info("✅ CORS middleware added")
-except Exception as e:
-    logger.error(f"❌ Error adding CORS middleware: {e}")
-    traceback.print_exc()
+    try:
+        result = await Orchestrator().run(topic, subtopics, depth, style, on_step, run_id)
+        step = "Finished" if result["status"] == "completed" else result["message"]
+        database.save_run(run_id, account_id, topic, result["status"], step, result)
+    except LimitReached as error:
+        database.save_run(run_id, account_id, topic, "failed", str(error))
+    except Exception:
+        logger.exception("Research run %s failed", run_id)
+        database.save_run(run_id, account_id, topic, "failed", "Something went wrong. Please try again.")
 
-# Health check endpoint
-@app.get("/")
-async def root():
-    return {
-        "message": "🚀 AI Research Orchestrator API",
-        "version": "1.0.0",
-        "status": "running",
-        "timestamp": datetime.now().isoformat(),
-        "endpoints": {
-            "docs": "/docs",
-            "health": "/health",
-            "login": "/auth/login",
-            "research": "/research",
-            "agents": "/agents"
-        }
-    }
 
-@app.get("/health")
-async def health_check():
-    return {
-        "status": "healthy",
-        "service": "AI Research Orchestrator",
-        "timestamp": datetime.now().isoformat(),
-        "database": "connected",
-        "version": "1.0.0"
-    }
+@app.get("/research/history")
+def history(account: dict = Depends(current_account)):
+    return [{key: run[key] for key in ("id", "topic", "status", "created")}
+            for run in get_database().list_runs(account["id"])]
 
-# Simple user model for testing
-class UserLogin(BaseModel):
-    email: str
-    password: str
 
-# Test authentication endpoint
-@app.post("/auth/login")
-async def login(user: UserLogin):
-    logger.info(f"Login attempt for: {user.email}")
-    
-    # Simple test authentication
-    if user.email == "admin@airesearch.com" and user.password == "admin123":
-        return {
-            "status": "success",
-            "message": "Login successful",
-            "user": {
-                "email": user.email,
-                "role": "admin",
-                "access_token": "test_token_123"
-            }
-        }
-    else:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid credentials"
-        )
+@app.get("/research/{run_id}/status")
+def research_status(run: dict = Depends(own_run)):
+    return {key: run[key] for key in ("id", "status", "step")}
 
-# Research endpoints
-@app.get("/research")
-async def get_research_projects():
-    return {
-        "projects": [
-            {"id": 1, "title": "AI in Healthcare", "status": "completed", "created": "2024-01-15"},
-            {"id": 2, "title": "Climate Change Analysis", "status": "in_progress", "created": "2024-01-16"},
-            {"id": 3, "title": "Financial Market Prediction", "status": "pending", "created": "2024-01-17"}
-        ],
-        "count": 3,
-        "total_pages": 1
-    }
 
-@app.post("/research/start")
-async def start_research(title: str, description: Optional[str] = None):
-    logger.info(f"Starting research: {title}")
-    
-    return {
-        "status": "success",
-        "message": f"Research '{title}' started",
-        "research_id": 123,
-        "estimated_time": "2 minutes",
-        "agents_deployed": ["Research Agent", "Analysis Agent", "Writer Agent"],
-        "started_at": datetime.now().isoformat()
-    }
+@app.get("/research/{run_id}")
+def research(run: dict = Depends(own_run)):
+    hidden = ("folder", "documents", "charts")      # paths on the server
+    result = run["result"] and {key: value for key, value in run["result"].items() if key not in hidden}
+    return {**run, "result": result}
 
-# Agent endpoints
-@app.get("/agents")
-async def get_agents():
-    return {
-        "agents": [
-            {"id": 1, "name": "Research Agent", "status": "active", "role": "Web research", "load": 65},
-            {"id": 2, "name": "Analysis Agent", "status": "active", "role": "Data analysis", "load": 42},
-            {"id": 3, "name": "Writer Agent", "status": "active", "role": "Report generation", "load": 38},
-            {"id": 4, "name": "Validation Agent", "status": "idle", "role": "Quality check", "load": 5},
-            {"id": 5, "name": "Visualization Agent", "status": "active", "role": "Data visualization", "load": 28}
-        ],
-        "total_agents": 5,
-        "active_agents": 4,
-        "system_load": "medium"
-    }
 
-@app.get("/agents/{agent_id}")
-async def get_agent(agent_id: int):
-    agents = {
-        1: {"id": 1, "name": "Research Agent", "status": "active", "role": "Web research"},
-        2: {"id": 2, "name": "Analysis Agent", "status": "active", "role": "Data analysis"},
-        3: {"id": 3, "name": "Writer Agent", "status": "active", "role": "Report generation"},
-        4: {"id": 4, "name": "Validation Agent", "status": "idle", "role": "Quality check"},
-        5: {"id": 5, "name": "Visualization Agent", "status": "active", "role": "Data visualization"}
-    }
-    
-    if agent_id in agents:
-        return agents[agent_id]
-    else:
-        raise HTTPException(status_code=404, detail="Agent not found")
+@app.get("/research/{run_id}/report", response_class=PlainTextResponse)
+def report(run: dict = Depends(own_run)):
+    if run["status"] != "completed":
+        raise HTTPException(409, "This run has no report.")
+    return PlainTextResponse(run["result"]["report"], media_type="text/markdown")
 
-# System info endpoint
-@app.get("/system/info")
-async def system_info():
-    return {
-        "system": "AI Research Orchestrator",
-        "version": "1.0.0",
-        "environment": "development",
-        "database": "SQLite",
-        "agents_available": 5,
-        "status": "operational",
-        "uptime": "0 days 0 hours 5 minutes"
-    }
 
-# Add a simple test endpoint
-@app.get("/test")
-async def test_endpoint():
-    return {"message": "Test endpoint working", "status": "ok"}
+@app.get("/research/{run_id}/report.pdf", response_class=FileResponse)
+def report_pdf(run: dict = Depends(own_run)):
+    path = Path(run["result"]["documents"]["pdf"]) if run["status"] == "completed" else None
+    if not path or not path.exists():
+        raise HTTPException(404, "This run has no PDF.")
+    return FileResponse(path, media_type="application/pdf", filename="research_report.pdf")
 
-logger.info("✅ API routes configured")
+
+@app.delete("/research/{run_id}", status_code=204)
+def delete(run: dict = Depends(own_run), account: dict = Depends(current_account)):
+    get_database().delete_run(run["id"], account["id"])

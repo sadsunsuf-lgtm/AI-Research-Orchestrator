@@ -23,6 +23,7 @@ MANIFEST
 
 # Virtual Environment
 venv/
+ai_env/
 env/
 ENV/
 
@@ -50,3 +51,6 @@ logs/
 data/
 *.db
 *.sqlite3
+.env*
+.git/
+tests/
